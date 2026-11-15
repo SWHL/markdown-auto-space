@@ -12,7 +12,7 @@ Format Chinese-English spacing in Markdown for VS Code.
 
 > 保存时自动修正 Markdown 中的中英混排空格，支持格式化全文，并用波浪线提示不符合规则的位置。
 
-[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=SWHL.markdown-auto-space)
+[![VSCode‑Marketplace](https://img.shields.io/badge/VSCode-Marketplace-blue.svg)](https://marketplace.visualstudio.com/items?itemName=SWHL.markdown-auto-space)
 
 ![Markdown Auto Space in VS Code](./res/marketplace-vscode-shot.png)
 
