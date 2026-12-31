@@ -272,6 +272,9 @@ const ZHIBEI_SPACE_CASES: CaseRow[] = [
   ['MAS009 逗号前空格', '买了iPhone ，好开心', '买了 iPhone，好开心'],
   ['MAS009 逗号后空格', '今天出去， 很开心', '今天出去，很开心'],
   ['MAS009 与链接文本内 MAS007', '[网速10Gbps说明](https://example.com)', '[网速 10 Gbps 说明](https://example.com)'],
+  ['MAS009 URL 后全角逗号保留空格', '参见 https://swhl.github.io/blog/ ，后续', '参见 https://swhl.github.io/blog/ ，后续'],
+  ['MAS009 链接文本内 URL 后全角逗号保留空格', '[见 https://example.com/ ，说明](https://example.com)', '[见 https://example.com/ ，说明](https://example.com)'],
+  ['MAS009 已闭合行内代码后逗号仍删除', '看 `code` ，好', '看 `code`，好'],
 ]
 
 /** 合并为全部用例（用于统一 it.each） */
@@ -472,6 +475,9 @@ describe('applyNoSpaceAroundCjkPunct', () => {
   it('不在【前删空格', () => {
     expect(applyNoSpaceAroundCjkPunct('log 【注】')).toBe('log 【注】')
   })
+  it('URL 与全角标点间的空格保留', () => {
+    expect(applyNoSpaceAroundCjkPunct('https://swhl.github.io/blog/ ，后续')).toBe('https://swhl.github.io/blog/ ，后续')
+  })
 })
 
 describe('getLineViolations', () => {
@@ -488,6 +494,16 @@ describe('getLineViolations', () => {
   it('MAS009：全形逗号前有空格时报违规', () => {
     const v = getLineViolations('买了iPhone ，好', allOn)
     expect(v.some(x => x.code === 'MAS009')).toBe(true)
+  })
+  it('MAS009：URL 后全形逗号前的边界空格不报违规', () => {
+    const v = getLineViolations('参见 https://swhl.github.io/blog/ ，后续', allOn)
+    expect(v.filter(x => x.code === 'MAS009')).toHaveLength(0)
+  })
+  it('MAS009：已闭合行内代码后的空格报违规', () => {
+    expect(getLineViolations('看 `code` ，好', allOn).some(x => x.code === 'MAS009')).toBe(true)
+  })
+  it('MAS009：未闭合反引号后的行尾保持保守不报', () => {
+    expect(getLineViolations('文本`code English ，好', allOn).filter(x => x.code === 'MAS009')).toHaveLength(0)
   })
   it('行内代码内 10Gbps 不报 MAS007', () => {
     const v = getLineViolations('使用`10Gbps`测试', allOn)

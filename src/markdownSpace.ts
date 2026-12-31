@@ -7,6 +7,16 @@ import { protectMdxContent } from './mdx'
  */
 
 const PROTECTED_PLACEHOLDER = '__PROTECTED_'
+const URL_PLACEHOLDER = `${PROTECTED_PLACEHOLDER}URL_`
+const PROTECTED_TOKEN_PATTERN = `(?:${URL_PLACEHOLDER}|${PROTECTED_PLACEHOLDER})\\d+__`
+const BARE_URL_PATTERN = String.raw`https?:\/\/[a-zA-Z0-9\-._~:\/?#[\]@!$&'()*+,;=%]+`
+const URL_PLACEHOLDER_SUFFIX_RE = new RegExp(`${URL_PLACEHOLDER}\\d+__$`)
+const BARE_URL_SUFFIX_RE = new RegExp(`${BARE_URL_PATTERN}$`)
+
+/** 裸 URL 后紧跟全角标点时，空格是 GFM 自动链接的结束边界，不能删除。 */
+function isBareUrlBoundary(prefix: string): boolean {
+  return URL_PLACEHOLDER_SUFFIX_RE.test(prefix) || BARE_URL_SUFFIX_RE.test(prefix)
+}
 
 /** 数字与单位：按长度降序，避免复合单位被拆成短单位。 */
 const DEFAULT_DIGIT_UNIT_SUFFIXES = [
@@ -133,9 +143,14 @@ export function applyNoSpaceAroundCjkPunct(text: string): string {
   const noSpaceBefore = String.raw`，。！？；：、…」』】》）`
   const noSpaceAfter = String.raw`，。！？；：、…「」『』【《（`
   const noSpaceBeforeClose = String.raw`】》」』）`
-  let result = text.replace(new RegExp(`\\s+([${noSpaceBefore}])`, 'gu'), '$1')
+  const stripBefore = (value: string, puncts: string): string => value.replace(
+    new RegExp(`\\s+([${puncts}])`, 'gu'),
+    (match: string, punct: string, offset: number, whole: string) =>
+      isBareUrlBoundary(whole.slice(0, offset)) ? match : punct,
+  )
+  let result = stripBefore(text, noSpaceBefore)
   result = result.replace(new RegExp(`([${noSpaceAfter}])\\s+`, 'gu'), '$1')
-  result = result.replace(new RegExp(`\\s+([${noSpaceBeforeClose}])`, 'gu'), '$1')
+  result = stripBefore(result, noSpaceBeforeClose)
   return result
 }
 
@@ -226,7 +241,6 @@ function collectProtectedRanges(line: string, protectLinks = true): [number, num
     /"[^"]*"/g,
     /'[^']*'/g,
     /\*\*[^*]+\*\*/g,
-    /(`+)[\s\S]*$/g,
     /\[[^\]\n]*$/g,
     /(?:"[^"\n]*|(?<![A-Za-z])'[^'\n]*)$/g,
   ]
@@ -236,6 +250,19 @@ function collectProtectedRanges(line: string, protectLinks = true): [number, num
     let m: RegExpExecArray | null
     while ((m = r.exec(line)) !== null)
       ranges.push([m.index, m.index + m[0].length])
+  }
+  // 未闭合反引号串保护到行尾（与 protectUnclosedStructures 的保守策略对齐）。
+  // 只有未被 /(`+)([\s\S]*?)\1/ 配对消费的反引号串才算未闭合；已闭合的行内代码
+  // 不能吞掉整行，否则其后的规则违规（如 MAS009）永远不会被诊断。
+  const closedSpanRanges: [number, number][] = []
+  const closedSpanRe = /(`+)([\s\S]*?)\1/g
+  let cm: RegExpExecArray | null
+  while ((cm = closedSpanRe.exec(line)) !== null)
+    closedSpanRanges.push([cm.index, cm.index + cm[0].length])
+  for (const run of line.matchAll(/`+/g)) {
+    const consumed = closedSpanRanges.some(([a, b]) => run.index >= a && run.index < b)
+    if (!consumed)
+      ranges.push([run.index, line.length])
   }
   return mergeRanges(ranges)
 }
@@ -407,7 +434,7 @@ export function getLineViolations(
     while ((m = beforePunct.exec(line)) !== null) {
       const spStart = m.index
       const spEnd = spStart + m[0].length - m[1]!.length
-      if (!rangeOverlaps(protectedRanges, spStart, spEnd))
+      if (!rangeOverlaps(protectedRanges, spStart, spEnd) && !isBareUrlBoundary(line.slice(0, spStart)))
         pushUnique(spStart, spEnd - spStart, 'noSpaceAroundCjkPunct')
     }
     const afterPunct = new RegExp(`([${noSpaceAfter}])(\\s+)`, 'gu')
@@ -421,7 +448,7 @@ export function getLineViolations(
     while ((m = beforeClose.exec(line)) !== null) {
       const spStart = m.index
       const spEnd = spStart + m[0].length - m[1]!.length
-      if (!rangeOverlaps(protectedRanges, spStart, spEnd))
+      if (!rangeOverlaps(protectedRanges, spStart, spEnd) && !isBareUrlBoundary(line.slice(0, spStart)))
         pushUnique(spStart, spEnd - spStart, 'noSpaceAroundCjkPunct')
     }
   }
@@ -480,11 +507,15 @@ export function addSpacesBetweenChineseAndAlnum(
    *
    * @param match
    */
-  function saveItem(match: string, opaque = false): string {
+  // 注意：saveItem 会被直接用作 replace 回调，第三/第四个参数会收到捕获组与 offset，
+  // 因此这里必须用严格等于判断，避免把 offset 误当成 url 标记。
+  function saveItem(match: string, opaque = false, url = false): string {
     protectedItems.push(match)
-    return opaque === true
-      ? `__OPAQUE_${protectedItems.length - 1}__`
-      : `${PROTECTED_PLACEHOLDER}${protectedItems.length - 1}__`
+    if (opaque === true)
+      return `__OPAQUE_${protectedItems.length - 1}__`
+    if (url === true)
+      return `${URL_PLACEHOLDER}${protectedItems.length - 1}__`
+    return `${PROTECTED_PLACEHOLDER}${protectedItems.length - 1}__`
   }
 
   let result = text
@@ -506,7 +537,7 @@ export function addSpacesBetweenChineseAndAlnum(
   result = result.replace(/<\/?[a-zA-Z][^>]*>/g, saveItem)
 
   // 5. 保护独立 URL
-  result = result.replace(/https?:\/\/[a-zA-Z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/g, saveItem)
+  result = result.replace(/https?:\/\/[a-zA-Z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/g, match => saveItem(match, false, true))
 
   // 6. 保护引号中的内容
   result = result.replace(/"[^"]*"/g, saveItem)
@@ -553,11 +584,11 @@ export function addSpacesBetweenChineseAndAlnum(
 
   if (options.chineseLinkUrl) {
     result = result.replace(
-      new RegExp(`([\\u4e00-\\u9fff])(?! )(${PROTECTED_PLACEHOLDER}\\d+__)`, 'g'),
+      new RegExp(`([\\u4e00-\\u9fff])(?! )(${PROTECTED_TOKEN_PATTERN})`, 'g'),
       '$1 $2',
     )
     result = result.replace(
-      new RegExp(`(${PROTECTED_PLACEHOLDER}\\d+__)(?! )([\\u4e00-\\u9fff])`, 'g'),
+      new RegExp(`(${PROTECTED_TOKEN_PATTERN})(?! )([\\u4e00-\\u9fff])`, 'g'),
       '$1 $2',
     )
   }
@@ -582,7 +613,7 @@ export function addSpacesBetweenChineseAndAlnum(
   if (options.noSpaceAroundCjkPunct)
     result = applyNoSpaceAroundCjkPunct(result)
 
-  const placeholderRegex = new RegExp(`(?:${PROTECTED_PLACEHOLDER}|__OPAQUE_)(\\d+)__`, 'g')
+  const placeholderRegex = new RegExp(`(?:${URL_PLACEHOLDER}|${PROTECTED_PLACEHOLDER}|__OPAQUE_)(\\d+)__`, 'g')
   /**
    *
    * @param input
